@@ -1,5 +1,8 @@
+import json
 import threading
 from enum import Enum
+
+STATE_FILE = "/tmp/jarvis_hud_state.json"
 
 
 class Status(Enum):
@@ -21,3 +24,8 @@ class JarvisState:
             self.status = status
             if heard    is not None: self.heard    = heard
             if response is not None: self.response = response
+        try:
+            with open(STATE_FILE, "w") as f:
+                json.dump({"state": status.name.lower()}, f)
+        except Exception:
+            pass

@@ -6,19 +6,12 @@ import rumps
 from PIL import Image, ImageDraw
 
 from ui.state import JarvisState, Status
-from ui.overlay import JarvisOverlay
 
 _ICON_RGB = {
     "SLEEPING":   (110, 110, 110),
     "LISTENING":  (0,   150, 255),
     "THINKING":   (255, 165,   0),
     "RESPONDING": (0,   210, 100),
-}
-_TITLE = {
-    "SLEEPING":   "Jarvis",
-    "LISTENING":  "Listening...",
-    "THINKING":   "Thinking...",
-    "RESPONDING": "Speaking...",
 }
 
 
@@ -37,13 +30,11 @@ class JarvisMenuBar(rumps.App):
         state:         JarvisState,
         trigger_event: threading.Event,
         stop_event:    threading.Event,
-        overlay:       JarvisOverlay,
     ):
         super().__init__("Jarvis", quit_button=None)
         self._state         = state
         self._trigger_event = trigger_event
         self._stop_event    = stop_event
-        self._overlay       = overlay
         self._last_status   = None
 
         self._icons = {name: _icon_file(rgb) for name, rgb in _ICON_RGB.items()}
@@ -56,17 +47,12 @@ class JarvisMenuBar(rumps.App):
             rumps.MenuItem("Quit Jarvis", callback=self._quit),
         ]
 
-        self._overlay.setup()
-
-    @rumps.timer(0.1)
+    @rumps.timer(0.5)
     def _poll(self, _):
         name = self._state.status.name
-
         if name != self._last_status:
             self._last_status = name
-            self.icon  = self._icons[name]
-
-        self._overlay.update(name, self._state.heard, self._state.response)
+            self.icon = self._icons[name]
 
     def _wake(self, _):
         self._trigger_event.set()

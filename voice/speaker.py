@@ -9,8 +9,14 @@ class Speaker:
     def __init__(self):
         self._client = ElevenLabs(api_key=ELEVENLABS_API_KEY)
 
+    def play_file(self, path: str):
+        """Play a pre-recorded audio/video file directly via afplay."""
+        print(f"[jarvis] playing file: {path}")
+        subprocess.run(["afplay", path], check=False)
+
     def say(self, text: str):
         print(f"[jarvis] {text}")
+        tmp = None
         try:
             audio = self._client.text_to_speech.convert(
                 voice_id=ELEVENLABS_VOICE_ID,
@@ -27,7 +33,8 @@ class Speaker:
             print(f"[speaker] ElevenLabs error: {e} — falling back to say")
             subprocess.run(["say", text], check=False)
         finally:
-            try:
-                os.remove(tmp.name)
-            except Exception:
-                pass
+            if tmp is not None:
+                try:
+                    os.remove(tmp.name)
+                except Exception:
+                    pass

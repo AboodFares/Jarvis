@@ -1,26 +1,53 @@
 import subprocess
 
 APP_ALIASES = {
+    # Browsers
     "chrome": "Google Chrome",
     "google chrome": "Google Chrome",
+    "google": "Google Chrome",
+    "safari": "Safari",
+    "firefox": "Firefox",
+    "arc": "Arc",
+    # Editors / Dev
+    "cursor": "Cursor",
     "vscode": "Visual Studio Code",
     "vs code": "Visual Studio Code",
     "visual studio code": "Visual Studio Code",
-    "finder": "Finder",
-    "terminal": "Terminal",
-    "safari": "Safari",
-    "spotify": "Spotify",
-    "slack": "Slack",
-    "zoom": "Zoom",
-    "notes": "Notes",
-    "calendar": "Calendar",
-    "mail": "Mail",
-    "messages": "Messages",
-    "facetime": "FaceTime",
-    "photos": "Photos",
     "xcode": "Xcode",
     "iterm": "iTerm",
     "iterm2": "iTerm2",
+    "terminal": "Terminal",
+    "warp": "Warp",
+    "postman": "Postman",
+    # Productivity
+    "finder": "Finder",
+    "notion": "Notion",
+    "obsidian": "Obsidian",
+    "notes": "Notes",
+    "calendar": "Calendar",
+    "mail": "Mail",
+    "reminders": "Reminders",
+    "maps": "Maps",
+    # Communication
+    "messages": "Messages",
+    "facetime": "FaceTime",
+    "slack": "Slack",
+    "discord": "Discord",
+    "zoom": "Zoom",
+    "teams": "Microsoft Teams",
+    "whatsapp": "WhatsApp",
+    "telegram": "Telegram",
+    # Media
+    "spotify": "Spotify",
+    "music": "Music",
+    "photos": "Photos",
+    "vlc": "VLC",
+    "youtube": "Google Chrome",
+    # System
+    "settings": "System Preferences",
+    "system preferences": "System Preferences",
+    "activity monitor": "Activity Monitor",
+    "calculator": "Calculator",
 }
 
 
