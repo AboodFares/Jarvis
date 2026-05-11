@@ -1,61 +1,63 @@
 # Jarvis — Voice-Activated AI Assistant for macOS
 
-A real-time, voice-activated AI assistant inspired by Iron Man's J.A.R.V.I.S., built for macOS. Combines wake-word detection, speech recognition, Claude AI, and a full-screen HUD dashboard into a single always-on desktop assistant.
-
----
-
-## Demo
-
-> Double-clap → full-screen HUD appears with live weather, calendar, stocks, and system stats.
-> Say "Hey Jarvis" → speak a command → Jarvis responds with an AI-generated voice.
-
-*(Add a screen recording GIF here)*
+A real-time, voice-activated AI assistant inspired by Iron Man's J.A.R.V.I.S., built for macOS. Say "Hey Jarvis" or double-clap to activate — Jarvis listens, thinks, and responds in a natural voice with full tool use.
 
 ---
 
 ## Features
 
-- **Double-clap activation** — no button press needed; RMS spike detection triggers the HUD
-- **Wake word detection** — say "Hey Jarvis" using on-device Whisper (tiny model, runs locally)
-- **Full-screen Iron Man HUD** — live dashboard showing:
-  - Weather (Open-Meteo, no API key needed)
-  - macOS Calendar events via AppleScript
-  - Stock prices (AAPL, TSLA, NVDA, BTC) via yfinance
-  - CPU, RAM, and battery via psutil
-  - Notion recent pages (optional)
-- **Claude AI brain** — powered by Claude Sonnet with tool use
-- **Conversation memory** — remembers the last 10 exchanges in a session
-- **ElevenLabs voice** — speaks responses in the Jarvis voice from Iron Man
-- **Spotify control** — play, pause, next, previous, or search by song name
-- **macOS integrations** — opens apps, searches the web, fetches weather, reads files
-- **Menu bar app** — status icon changes color per state (sleeping/listening/thinking/speaking)
-- **Floating overlay** — semi-transparent status panel always visible in the corner
+- **Wake word detection** — say "Hey Jarvis" using [openWakeWord](https://github.com/dscripka/openWakeWord) (on-device, no API key, <5% CPU)
+- **Double-clap activation** — RMS spike detection opens the full-screen HUD silently
+- **Streaming speech recognition** — OpenAI Realtime API with `gpt-4o-transcribe` and server-side VAD; mic opens instantly so no words are cut off
+- **GPT-4o brain** — function calling with 12+ tools, 10-turn conversation memory
+- **Streaming voice** — ElevenLabs `eleven_flash_v2_5` (~75ms latency) streamed directly to audio output via PCM — no temp files, no wait
+- **Full-screen Iron Man HUD** — live dashboard with weather, calendar, stocks, CPU/RAM/battery, triggered by double clap
+- **Menu bar app** — colored status dot (grey → blue → yellow → green) reflects sleeping / listening / thinking / speaking
+
+---
+
+## What Jarvis Can Do
+
+| Voice Command | What Happens |
+|---|---|
+| "Open Cursor" / "Open Chrome" | Opens any macOS application |
+| "Search for neural networks" | Opens Google in your browser |
+| "What's the weather in Tokyo?" | Live weather via Open-Meteo (no key needed) |
+| "What time is it?" | Current date and time |
+| "Play Blinding Lights on Spotify" | Searches and plays the track |
+| "Pause / Next / Previous" | Controls Spotify playback |
+| "Send a message to Mom saying I'm on my way" | Sends iMessage or SMS |
+| "Set a 10 minute pasta timer" | Countdown timer with spoken alert |
+| "Turn the volume up" / "Mute" | Controls macOS system volume |
+| "What assignments do I have due?" | Fetches from Moodle LMS |
+| "What's my schedule this week?" | Upcoming Moodle calendar events |
+| "Open my most recent file on the Desktop" | Opens latest modified file |
+| "Who are you?" | Plays the Iron Man Jarvis intro |
+| "Clear memory" | Resets conversation history |
 
 ---
 
 ## Architecture
 
 ```
-Double clap / "Hey Jarvis"
+"Hey Jarvis" / Double clap
         │
         ▼
-  WakeWordDetector          ← Whisper tiny + RMS clap detection (wake_word/)
+  WakeWordDetector     ← openWakeWord neural hotword + RMS clap detection
         │
         ▼
-  AudioRecorder             ← PyAudio, silence-detection VAD (audio/)
+  AudioRecorder        ← PyAudio mic (opens immediately, buffered)
+        │              ← OpenAI Realtime API WebSocket + server-side VAD
+        │              ← gpt-4o-transcribe
+        ▼
+  JarvisAgent          ← GPT-4o with function calling + 10-turn memory
         │
         ▼
-  Transcriber               ← Whisper base, numpy float32 (stt/)
-        │
-        ▼
-  JarvisAgent               ← Claude Sonnet + tool use + memory (brain/)
-        │
-        ▼
-  Speaker                   ← ElevenLabs TTS → afplay (voice/)
+  Speaker              ← ElevenLabs eleven_flash_v2_5 → PCM stream → PyAudio
         │
   ┌─────┴──────┐
   │            │
-HUD overlay  Menu bar       ← pywebview subprocess + rumps + NSPanel (ui/, dashboard/)
+ HUD         Menu bar  ← pywebview subprocess + rumps (AppKit)
 ```
 
 ---
@@ -69,8 +71,7 @@ git clone https://github.com/AboodFares/Jarvis.git
 cd Jarvis
 python3 -m venv venv
 source venv/bin/activate
-pip install anthropic elevenlabs openai-whisper pyaudio psutil requests \
-            yfinance pywebview rumps Pillow pyobjc-framework-Cocoa python-dotenv
+pip install -r requirements.txt
 ```
 
 ### 2. Install system dependencies
@@ -82,47 +83,26 @@ brew install portaudio ffmpeg
 ### 3. Configure `.env`
 
 ```env
-ANTHROPIC_API_KEY=your_key_here
+OPENAI_API_KEY=your_key_here
 ELEVENLABS_API_KEY=your_key_here
-ELEVENLABS_VOICE_ID=wDsJlOXPqcvIUKdLXjDs   # Jarvis voice
+ELEVENLABS_VOICE_ID=your_voice_id_here
 
-# Your location (for weather)
+# Your location (used for weather when no city is specified)
 DEFAULT_CITY=Montreal
 DEFAULT_LAT=45.5017
 DEFAULT_LON=-73.5673
 
-# Optional
-NOTION_API_KEY=your_key_here
+# Moodle (optional — for assignment and schedule tools)
+MOODLE_URL=https://moodle.yourcollege.ca
+MOODLE_TOKEN=your_token_here
 ```
 
 ### 4. Run
 
 ```bash
-cd /path/to/Jarvis
-venv/bin/python main.py
+source venv/bin/activate
+python main.py
 ```
-
----
-
-## Usage
-
-| Trigger | Action |
-|---|---|
-| Double clap | Opens full-screen HUD silently |
-| "Hey Jarvis" | Activates voice command mode |
-| Menu bar → Wake Jarvis | Activates voice command mode |
-| Menu bar → Quit Jarvis | Exits |
-
-| Voice Command | What it does |
-|---|---|
-| "Open Chrome" | Opens any macOS app |
-| "Search for X" | Opens Google search |
-| "What's the weather in Tokyo?" | Live weather via Open-Meteo |
-| "What time is it?" | Current date and time |
-| "Play Blinding Lights" | Searches and plays on Spotify |
-| "Pause / Next / Previous" | Controls Spotify playback |
-| "Who are you?" | Plays the Iron Man Jarvis intro clip |
-| "Clear memory" | Resets conversation history |
 
 ---
 
@@ -130,40 +110,59 @@ venv/bin/python main.py
 
 | Layer | Technology |
 |---|---|
-| Wake word | OpenAI Whisper (tiny, on-device) |
+| Wake word | [openWakeWord](https://github.com/dscripka/openWakeWord) — on-device ONNX neural model |
 | Clap detection | PyAudio + NumPy RMS |
-| Speech-to-text | OpenAI Whisper (base, on-device) |
-| AI brain | Anthropic Claude Sonnet (claude-sonnet-4-6) |
-| Text-to-speech | ElevenLabs API |
-| HUD | pywebview (standalone subprocess) |
+| Speech-to-text | OpenAI Realtime API (`gpt-4o-transcribe`, server-side VAD) |
+| AI brain | GPT-4o with function calling |
+| Text-to-speech | ElevenLabs `eleven_flash_v2_5` — PCM streaming via PyAudio |
+| HUD dashboard | pywebview (standalone subprocess) |
 | Menu bar | rumps (AppKit) |
-| Overlay | PyObjC NSPanel |
-| Calendar | AppleScript via subprocess |
 | Weather | Open-Meteo API (no key needed) |
 | Stocks | yfinance |
 | System stats | psutil |
+| Calendar / schedule | Moodle REST API |
 
 ---
 
-## Configuration
+## Project Structure
 
-Edit [config.py](config.py) to adjust:
-
-```python
-CLAP_THRESHOLD = 2500      # raise if clap triggers too easily
-CLAP_MAX_GAP   = 0.9       # max seconds between two claps
-SILENCE_TIMEOUT = 2.0      # seconds of silence to stop recording
-WHISPER_MODEL  = "base"    # tiny/base/small — speed vs accuracy trade-off
-STOCK_TICKERS  = ["AAPL", "TSLA", "NVDA", "BTC-USD"]
+```
+Jarvis/
+├── main.py              # Entry point — pipeline loop + menu bar
+├── config.py            # API keys, audio tuning, thresholds
+├── brain/
+│   └── agent.py         # GPT-4o agent with tool dispatch
+├── wake_word/
+│   └── detector.py      # openWakeWord + double-clap detection
+├── audio/
+│   └── recorder.py      # OpenAI Realtime API streaming recorder
+├── voice/
+│   └── speaker.py       # ElevenLabs streaming TTS
+├── tools/
+│   ├── apps.py          # Open macOS applications
+│   ├── spotify.py       # Spotify control via AppleScript
+│   ├── imessage.py      # Send iMessage / SMS
+│   ├── volume.py        # macOS system volume
+│   ├── timer.py         # Countdown timers with spoken alerts
+│   ├── moodle.py        # Moodle assignments + schedule
+│   ├── weather.py       # Open-Meteo weather
+│   ├── datetime_tool.py # Current date and time
+│   └── ...
+├── dashboard/
+│   ├── hud_window.py    # pywebview HUD subprocess entry
+│   ├── hud_html.py      # Iron Man HUD HTML/CSS/JS
+│   └── data_fetcher.py  # Fetches live data for HUD panels
+└── ui/
+    ├── menu_bar.py      # rumps menu bar app
+    └── state.py         # Shared state (status, last heard, last response)
 ```
 
 ---
 
 ## Requirements
 
-- macOS (tested on macOS 14+, Apple Silicon)
+- macOS 13+ (Apple Silicon or Intel)
 - Python 3.9+
 - Microphone access
-- Calendar access (for HUD calendar panel)
-- Anthropic API key
+- OpenAI API key (STT + brain)
 - ElevenLabs API key (optional — falls back to macOS `say`)

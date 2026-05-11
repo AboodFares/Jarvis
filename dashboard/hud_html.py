@@ -159,8 +159,6 @@ def build(data: dict) -> str:
 
 <!-- SPHERE -->
 <canvas id="sphere" width="480" height="480"></canvas>
-<div class="greeting">"{data['greeting']}"</div>
-
 <!-- BOTTOM STATUS BAR -->
 <div class="strip">
 

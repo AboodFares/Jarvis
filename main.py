@@ -60,7 +60,7 @@ def _pipeline(state, detector, recorder, agent, speaker,
     while not stop_event.is_set():
         state.update(Status.SLEEPING)
 
-        activation, inline_cmd = detector.listen(trigger_event)
+        activation, _ = detector.listen(trigger_event)
         if stop_event.is_set():
             break
 
@@ -70,27 +70,8 @@ def _pipeline(state, detector, recorder, agent, speaker,
             subprocess.Popen(["afplay", "/System/Library/Sounds/Glass.aiff"])
             continue
 
-        if activation == "greeting":
-            state.update(Status.THINKING)
-            response = agent.process(
-                f"Give me a brief status update. Current time: "
-                f"{datetime.now(ZoneInfo('America/Montreal')).strftime('%-I:%M %p')}. "
-                f"Include the time and wish me well based on time of day. Keep it to 2 sentences max."
-            )
-            state.update(Status.RESPONDING, response=response)
-            speaker.say(response)
-            continue
-
-        # If the command was already in the wake phrase, use it directly
-        if inline_cmd and len(inline_cmd) > 3:
-            print(f"[jarvis] Inline command: '{inline_cmd}'")
-            text = inline_cmd
-        else:
-            # Say "Yes?" then wait for mic to settle before recording
-            speaker.say("Yes?")
-            time.sleep(0.4)
-            print("[jarvis] >>> Listening for your command — speak now <<<")
-            text = recorder.record()
+        print("[jarvis] >>> Listening for your command — speak now <<<")
+        text = recorder.record()
 
         if not text or len(text.strip()) < 3:
             threading.Thread(
