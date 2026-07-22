@@ -1,15 +1,46 @@
-from openai import OpenAI
+"""Jarvis's brain — the tool-calling agent, built with LangGraph.
+
+This replaces the old hand-written "call the model, look for tool_calls, run
+them, loop" code with a LangGraph *graph*. A quick vocabulary primer, since the
+three core LangGraph concepts show up all over this file:
+
+  * **State** — a shared dict that flows through the graph. Every node receives
+    it and returns a partial update that gets merged back in. We use the
+    built-in ``MessagesState``, whose only field is ``messages`` (the running
+    list of the conversation). Its special "reducer" means a node returning
+    ``{"messages": [x]}`` *appends* x rather than overwriting the list.
+
+  * **Node** — a function that does one step of work. It takes the state and
+    returns an update to it. We have two: ``agent`` (asks GPT-4o what to do
+    next) and ``tools`` (actually runs whatever tool the model asked for).
+
+  * **Edge** — a connection saying "after node A, go to node B". A *conditional*
+    edge picks the next node at runtime. Ours looks at the model's last message:
+    if it contains tool calls we go to ``tools``; otherwise we're done.
+
+Wired together, those form the classic agent loop:
+
+    START -> agent -> (tool calls?) --yes--> tools --> agent --> ...
+                             |
+                             no
+                             v
+                            END
+
+Memory (the old manual ``self._history`` list) is now handled by a LangGraph
+**checkpointer**: after every step it saves the state under a ``thread_id``, so
+the next ``process()`` call automatically continues the same conversation.
+"""
+
+import uuid
+
+from langchain_openai import ChatOpenAI
+from langchain_core.messages import SystemMessage, HumanMessage, trim_messages
+from langgraph.graph import StateGraph, START, MessagesState
+from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.checkpoint.memory import MemorySaver
+
 from config import OPENAI_API_KEY, OPENAI_MODEL
-from tools.apps import open_app
-from tools.search import web_search
-from tools.weather import get_weather
-from tools.files import open_recent_file
-from tools.datetime_tool import get_datetime
-from tools.spotify import spotify_control
-from tools.imessage import send_imessage
-from tools.volume import set_volume
-from tools.timer import set_timer, cancel_timer, list_timers
-from tools.moodle import get_assignments, get_schedule, read_course_outlines
+from brain.tools_lc import ALL_TOOLS
 
 SYSTEM_PROMPT = """You are Jarvis, a concise and helpful voice-activated AI assistant running on macOS.
 Always respond in English only, regardless of the language the user speaks.
@@ -18,278 +49,97 @@ When the user asks you to do something, use the appropriate tool and confirm wha
 If a tool returns an error, tell the user plainly what went wrong.
 Keep every response under 3 sentences."""
 
-TOOLS = [
-    {
-        "name": "open_app",
-        "description": "Open a macOS application by name.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "app_name": {
-                    "type": "string",
-                    "description": "Application name, e.g. 'Chrome', 'VS Code', 'Finder'.",
-                }
-            },
-            "required": ["app_name"],
-        },
-    },
-    {
-        "name": "web_search",
-        "description": "Open a web browser and perform a Google search.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "The search query.",
-                }
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "get_weather",
-        "description": "Get current weather for a city using the Open-Meteo API (no API key needed).",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "location": {
-                    "type": "string",
-                    "description": "City name. Leave empty to use the default location.",
-                }
-            },
-            "required": [],
-        },
-    },
-    {
-        "name": "open_recent_file",
-        "description": "Open the most recently modified file in a directory.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "directory": {
-                    "type": "string",
-                    "description": "Directory path to search. Defaults to ~/Desktop if empty.",
-                }
-            },
-            "required": [],
-        },
-    },
-    {
-        "name": "get_datetime",
-        "description": "Get the current date and time.",
-        "input_schema": {
-            "type": "object",
-            "properties": {},
-            "required": [],
-        },
-    },
-    {
-        "name": "spotify_control",
-        "description": "Control Spotify: play, pause, next track, previous track, or play a specific song/artist.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "action": {
-                    "type": "string",
-                    "description": "Action to perform: 'play', 'pause', 'next', 'previous'.",
-                },
-                "query": {
-                    "type": "string",
-                    "description": "Song or artist name to search and play. Only used when action is 'play'.",
-                },
-            },
-            "required": ["action"],
-        },
-    },
-    {
-        "name": "send_imessage",
-        "description": "Send an iMessage or SMS to a contact by name or phone number.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "recipient": {
-                    "type": "string",
-                    "description": "Contact name (e.g. 'Mom') or phone number.",
-                },
-                "message": {
-                    "type": "string",
-                    "description": "The message text to send.",
-                },
-            },
-            "required": ["recipient", "message"],
-        },
-    },
-    {
-        "name": "set_volume",
-        "description": "Control Mac system volume: raise, lower, mute, unmute, or set to a specific level.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "action": {
-                    "type": "string",
-                    "description": "One of: up, down, mute, unmute, set, max.",
-                },
-                "level": {
-                    "type": "integer",
-                    "description": "Volume level 0–100. Only used when action is 'set'.",
-                },
-            },
-            "required": ["action"],
-        },
-    },
-    {
-        "name": "set_timer",
-        "description": "Set a countdown timer that speaks an alert when it finishes.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "seconds": {
-                    "type": "integer",
-                    "description": "Duration in seconds. Convert minutes/hours before passing.",
-                },
-                "label": {
-                    "type": "string",
-                    "description": "Name for the timer, e.g. 'pasta', 'meeting', 'workout'.",
-                },
-            },
-            "required": ["seconds"],
-        },
-    },
-    {
-        "name": "cancel_timer",
-        "description": "Cancel an active timer by name.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "label": {
-                    "type": "string",
-                    "description": "Name of the timer to cancel.",
-                },
-            },
-            "required": [],
-        },
-    },
-    {
-        "name": "get_assignments",
-        "description": "Get upcoming Moodle assignments and their due dates.",
-        "input_schema": {
-            "type": "object",
-            "properties": {},
-            "required": [],
-        },
-    },
-    {
-        "name": "get_schedule",
-        "description": "Get upcoming Moodle events and class schedule for the next 7 days.",
-        "input_schema": {
-            "type": "object",
-            "properties": {},
-            "required": [],
-        },
-    },
-    {
-        "name": "read_course_outlines",
-        "description": "Download and read course outline PDFs from Moodle to find assignment deadlines, quiz dates, midterms, and final exam dates.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "course": {
-                    "type": "string",
-                    "description": "Optional course name to filter, e.g. 'COMP 228'. Leave empty to read all courses.",
-                },
-            },
-            "required": [],
-        },
-    },
-]
-
-TOOL_DISPATCH = {
-    "open_app":        lambda inp: open_app(inp["app_name"]),
-    "web_search":      lambda inp: web_search(inp["query"]),
-    "get_weather":     lambda inp: get_weather(inp.get("location", "")),
-    "open_recent_file": lambda inp: open_recent_file(inp.get("directory", "")),
-    "get_datetime":    lambda _: get_datetime(),
-    "spotify_control": lambda inp: spotify_control(inp["action"], inp.get("query", "")),
-    "send_imessage":   lambda inp: send_imessage(inp["recipient"], inp["message"]),
-    "set_volume":      lambda inp: set_volume(inp["action"], inp.get("level")),
-    "set_timer":       lambda inp: set_timer(inp["seconds"], inp.get("label", "Timer")),
-    "cancel_timer":    lambda inp: cancel_timer(inp.get("label", "Timer")),
-    "get_assignments":      lambda _: get_assignments(),
-    "get_schedule":         lambda _: get_schedule(),
-    "read_course_outlines": lambda inp: read_course_outlines(inp.get("course", "")),
-}
-
-# Convert Anthropic-style tool schema to OpenAI format
-OPENAI_TOOLS = [
-    {"type": "function", "function": {
-        "name": t["name"],
-        "description": t["description"],
-        "parameters": t["input_schema"],
-    }}
-    for t in TOOLS
-]
-
+# Keep at most the last 10 turns (user + assistant = 2 messages each) in context,
+# matching the old MAX_HISTORY_TURNS behaviour.
 MAX_HISTORY_TURNS = 10
+MAX_MESSAGES = MAX_HISTORY_TURNS * 2
+
+
+def _build_graph():
+    """Construct and compile the LangGraph agent loop once, at import time."""
+
+    # The LLM, with our tools attached. bind_tools() tells the model which
+    # functions exist and hands it their schemas (from brain/tools_lc.py).
+    llm = ChatOpenAI(model=OPENAI_MODEL, api_key=OPENAI_API_KEY, max_tokens=512)
+    llm_with_tools = llm.bind_tools(ALL_TOOLS)
+
+    # --- Node 1: the "agent" — decide what to do next -----------------------
+    def agent_node(state: MessagesState) -> dict:
+        # Trim to the most recent turns so context stays bounded. start_on="human"
+        # guarantees the trimmed history never begins on an orphaned tool/AI
+        # message (OpenAI rejects a tool result with no preceding tool call).
+        recent = trim_messages(
+            state["messages"],
+            strategy="last",
+            token_counter=len,       # count *messages*, not tokens
+            max_tokens=MAX_MESSAGES,
+            start_on="human",
+            include_system=False,    # we add the system prompt ourselves below
+        )
+        result = llm_with_tools.invoke([SystemMessage(content=SYSTEM_PROMPT)] + recent)
+
+        # Log tool calls for parity with the old loop's debug output.
+        for tc in getattr(result, "tool_calls", None) or []:
+            print(f"[brain] Tool call: {tc['name']}({tc['args']})")
+
+        # Returning {"messages": [...]} appends to the running conversation.
+        return {"messages": [result]}
+
+    # --- Node 2: the "tools" — run whatever the agent asked for -------------
+    # ToolNode is a prebuilt node that reads the tool calls from the last
+    # message, executes the matching tools, and appends their results.
+    raw_tool_node = ToolNode(ALL_TOOLS)
+
+    def tools_node(state: MessagesState) -> dict:
+        out = raw_tool_node.invoke(state)
+        for m in out["messages"]:
+            print(f"[brain] Tool result: {m.content}")
+        return out
+
+    # --- Assemble the graph -------------------------------------------------
+    builder = StateGraph(MessagesState)
+    builder.add_node("agent", agent_node)
+    builder.add_node("tools", tools_node)
+
+    builder.add_edge(START, "agent")           # always start by asking the model
+    # Conditional edge: tools_condition returns "tools" if the model requested a
+    # tool, or END otherwise. That's the whole plan/act/observe branch.
+    builder.add_conditional_edges("agent", tools_condition)
+    builder.add_edge("tools", "agent")          # after running tools, ask again
+
+    # MemorySaver is an in-process checkpointer: it persists the state per
+    # thread_id so conversations survive across process() calls.
+    return builder.compile(checkpointer=MemorySaver())
+
+
+# Build the graph once and share it; conversations are isolated by thread_id.
+_GRAPH = _build_graph()
 
 
 class JarvisAgent:
+    """Public interface used by main.py — unchanged from the old version."""
+
     def __init__(self):
         if not OPENAI_API_KEY:
             raise ValueError("OPENAI_API_KEY is not set. Add it to your .env file.")
-        self._client  = OpenAI(api_key=OPENAI_API_KEY)
-        self._history = []
+        self._graph = _GRAPH
+        # Each agent instance gets its own conversation thread. Clearing memory
+        # is as simple as switching to a brand-new thread_id.
+        self._thread_id = uuid.uuid4().hex
 
     def clear_history(self):
-        self._history = []
+        self._thread_id = uuid.uuid4().hex
         print("[brain] Conversation history cleared.")
 
     def process(self, user_text: str) -> str:
         try:
-            return self._run(user_text)
+            config = {"configurable": {"thread_id": self._thread_id}}
+            result = self._graph.invoke(
+                {"messages": [HumanMessage(content=user_text)]},
+                config,
+            )
+            reply = (result["messages"][-1].content or "").strip()
+            return reply or "I'm not sure how to respond to that."
         except Exception as e:
             print(f"[brain] Error: {e}")
             return "I'm having trouble connecting right now. Please try again."
-
-    def _run(self, user_text: str) -> str:
-        import json
-        messages = (
-            [{"role": "system", "content": SYSTEM_PROMPT}]
-            + list(self._history)
-            + [{"role": "user", "content": user_text}]
-        )
-
-        while True:
-            response = self._client.chat.completions.create(
-                model=OPENAI_MODEL,
-                max_tokens=512,
-                tools=OPENAI_TOOLS,
-                messages=messages,
-            )
-
-            msg = response.choices[0].message
-            finish = response.choices[0].finish_reason
-
-            if finish == "tool_calls":
-                messages.append(msg)
-                for tc in msg.tool_calls:
-                    print(f"[brain] Tool call: {tc.function.name}({tc.function.arguments})")
-                    inp = json.loads(tc.function.arguments)
-                    handler = TOOL_DISPATCH.get(tc.function.name)
-                    result = handler(inp) if handler else f"Unknown tool: {tc.function.name}"
-                    print(f"[brain] Tool result: {result}")
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": tc.id,
-                        "content": str(result),
-                    })
-            else:
-                reply = (msg.content or "").strip() or "I'm not sure how to respond to that."
-                self._save_turn(user_text, reply)
-                return reply
-
-    def _save_turn(self, user_text: str, reply: str):
-        self._history.append({"role": "user",      "content": user_text})
-        self._history.append({"role": "assistant",  "content": reply})
-        if len(self._history) > MAX_HISTORY_TURNS * 2:
-            self._history = self._history[-(MAX_HISTORY_TURNS * 2):]
